@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.60.0
+
+### Added
+- `vroxy` now discovers the workspace from a `.vroxy` file at (or above)
+  the current directory, so a command run anywhere inside a checkout
+  resolves the workspace without an argument: `vroxy agents`,
+  `vroxy doctor`, `vroxy read #general`, `vroxy post #general "…"`,
+  `vroxy search "…"`, `vroxy usage`, `vroxy targets`, and
+  `vroxy dispatch` all work from the tree. The file is line-based
+  `key = value` — `workspace = <name or hashid>` and an optional
+  `ignore = a, b, c` list of first-level folders provisioning should
+  skip (parsed now, consumed by provisioning). The nearest ancestor
+  wins, so a subfolder can point at a different workspace than its
+  parent.
+- Workspace resolution order: the `-w`/`--workspace` flag, then
+  `VROXY_WORKSPACE`, then the positional, then `.vroxy` discovery from
+  `-C`/`--directory` (default cwd). When the workspace is otherwise
+  known, a single positional to `read`/`post`/`search` is the payload
+  (`vroxy read #general`), not the workspace; without one, the first
+  positional is still the workspace, exactly as before.
+
 ## 0.59.0
 
 ### Added

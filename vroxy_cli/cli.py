@@ -4,7 +4,7 @@ import os
 import socket
 import sys
 
-from . import config
+from . import config, discovery
 from .client import Client, VroxyError
 from .version import VERSION
 
@@ -21,6 +21,41 @@ def _emit(args, rows, plain):
         print(json.dumps(rows, indent=2))
     else:
         plain()
+
+
+def _workspace_from_context(args):
+    if getattr(args, "workspace_opt", None):
+        return args.workspace_opt
+    env = os.environ.get("VROXY_WORKSPACE")
+    if env:
+        return env
+    base = getattr(args, "directory", None) or os.getcwd()
+    found = discovery.discover(base)
+    return found["workspace"] if found else None
+
+
+def _apply_workspace(args):
+    if args.command not in _WORKSPACE_COMMANDS:
+        return
+    context = _workspace_from_context(args)
+    # When the workspace is otherwise known (-w, VROXY_WORKSPACE, or a
+    # .vroxy in the tree), a single positional to read/search/post is
+    # the payload, not the workspace: `vroxy read #general` inside a
+    # checkout.  Without one, the first positional is the workspace,
+    # exactly as before.
+    if context:
+        if args.command == "read" and args.room is None:
+            args.room, args.workspace = args.workspace, None
+        elif args.command == "search" and args.query is None:
+            args.query, args.workspace = args.workspace, None
+        elif args.command == "post" and args.body is None and args.room is not None:
+            args.body, args.room, args.workspace = args.room, args.workspace, None
+    args.workspace = args.workspace or context
+    if not args.workspace:
+        raise VroxyError(
+            "No workspace: pass one, set -w or VROXY_WORKSPACE, "
+            "or run inside a tree with a .vroxy file"
+        )
 
 
 def cmd_login(args):
@@ -150,6 +185,8 @@ def cmd_rooms(args):
 
 
 def cmd_read(args):
+    if not args.room:
+        raise VroxyError("Give a room to read (and a workspace if not in a .vroxy tree).")
     rows = _client(args).messages(args.workspace, args.room, limit=args.limit)
 
     def plain():
@@ -418,6 +455,8 @@ def cmd_tools(args):
 
 def cmd_search(args):
     """Room-message search across joined rooms in a workspace."""
+    if not args.query:
+        raise VroxyError("Give a search query.")
     client = _client(args)
     rows = client.search_rooms(args.workspace, args.query, limit=args.limit)
 
@@ -651,6 +690,9 @@ def build_parser():
     p.add_argument("--version", action="version", version=f"vroxy {VERSION}")
     p.add_argument("--host", help="Defaults to $VROXY_HOST, then the saved host.")
     p.add_argument("--json", action="store_true", help="Raw JSON instead of a table.")
+    p.add_argument("-C", "--directory", help="Base directory to discover a .vroxy from (default: cwd).")
+    p.add_argument("-w", "--workspace", dest="workspace_opt",
+                   help="Workspace name/hashid; overrides the positional and .vroxy discovery.")
     sub = p.add_subparsers(dest="command", required=True)
 
     login = sub.add_parser("login", help="Sign in and save a token")
@@ -686,27 +728,27 @@ def build_parser():
     rooms.set_defaults(func=cmd_rooms, action="list")
 
     read = sub.add_parser("read", help="Recent messages in a room")
-    read.add_argument("workspace")
-    read.add_argument("room")
+    read.add_argument("workspace", nargs="?")
+    read.add_argument("room", nargs="?")
     read.add_argument("--limit", type=int, default=20)
     read.set_defaults(func=cmd_read)
 
     post = sub.add_parser("post", help="Post a message; body of - reads stdin")
-    post.add_argument("workspace")
-    post.add_argument("room")
-    post.add_argument("body")
+    post.add_argument("workspace", nargs="?")
+    post.add_argument("room", nargs="?")
+    post.add_argument("body", nargs="?")
     post.set_defaults(func=cmd_post)
 
     disp = sub.add_parser("dispatch", help="Is the workspace's agent up")
-    disp.add_argument("workspace")
+    disp.add_argument("workspace", nargs="?")
     disp.set_defaults(func=cmd_dispatch)
 
     agents = sub.add_parser("agents", help="Every dispatch agent and its status")
-    agents.add_argument("workspace")
+    agents.add_argument("workspace", nargs="?")
     agents.set_defaults(func=cmd_agents)
 
     doctor = sub.add_parser("doctor", help="Diagnose the workspace's dispatch agents")
-    doctor.add_argument("workspace")
+    doctor.add_argument("workspace", nargs="?")
     doctor.set_defaults(func=cmd_doctor)
 
     docs = sub.add_parser("docs", help="Knowledge-base docs the bot answers from")
@@ -764,8 +806,8 @@ def build_parser():
     search = sub.add_parser(
         "search", help="Search messages across rooms you have joined"
     )
-    search.add_argument("workspace")
-    search.add_argument("query")
+    search.add_argument("workspace", nargs="?")
+    search.add_argument("query", nargs="?")
     search.add_argument("--limit", type=int, default=20)
     search.set_defaults(func=cmd_search)
 
@@ -793,7 +835,7 @@ def build_parser():
     errors.set_defaults(func=cmd_errors, source=None, page=None)
 
     usage = sub.add_parser("usage", help="Plan, usage this month, and what the plan includes")
-    usage.add_argument("workspace")
+    usage.add_argument("workspace", nargs="?")
     usage.set_defaults(func=cmd_usage)
 
     visitors = sub.add_parser("visitors", help="People who have opened the widget")
@@ -807,7 +849,7 @@ def build_parser():
     visitors.set_defaults(func=cmd_visitors, identity=None, active=False, page=None)
 
     targets = sub.add_parser("targets", help="What each dispatch agent works on, and how it ships")
-    targets.add_argument("workspace")
+    targets.add_argument("workspace", nargs="?")
     targets.add_argument("--page", type=int)
     targets.set_defaults(func=cmd_targets)
 
@@ -817,6 +859,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
+        _apply_workspace(args)
         args.func(args)
     except VroxyError as e:
         print(f"vroxy: {e}", file=sys.stderr)

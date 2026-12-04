@@ -1,14 +1,16 @@
 import json
 import os
+import shutil
 import stat
 import tempfile
 import unittest
 import urllib.error
 from io import BytesIO, StringIO
+from pathlib import Path
 from unittest import mock
 
-from vroxy_cli import config
-from vroxy_cli.cli import main
+from vroxy_cli import config, discovery
+from vroxy_cli.cli import _apply_workspace, main
 from vroxy_cli.client import Client, VroxyError
 
 
@@ -1201,6 +1203,78 @@ class DoctorCommandTest(_IsolatedConfig):
         code, out, _ = self.run_doctor([healthy])
         self.assertEqual(0, code)
         self.assertIn("no problems", out)
+
+
+class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        (self.dir / ".vroxy").write_text(
+            "# the tree's workspace\nworkspace = myws\nignore = node_modules, vendor, .git\n"
+        )
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("VROXY_WORKSPACE", None)
+
+    def _args(self, command, workspace=None, **extra):
+        from argparse import Namespace
+        values = dict(command=command, workspace=workspace, workspace_opt=None,
+                      directory=str(self.dir))
+        values.update(extra)
+        return Namespace(**values)
+
+    def test_discover_walks_up_from_a_subfolder(self):
+        sub = self.dir / "a" / "b"
+        sub.mkdir(parents=True)
+        found = discovery.discover(sub)
+        self.assertEqual("myws", found["workspace"])
+        self.assertEqual(["node_modules", "vendor", ".git"], found["ignore"])
+
+    def test_discover_prefers_the_nearest_vroxy(self):
+        inner = self.dir / "inner"
+        inner.mkdir()
+        (inner / ".vroxy").write_text("workspace = innerws\n")
+        self.assertEqual("innerws", discovery.discover(inner)["workspace"])
+
+    def test_discover_returns_none_without_a_file(self):
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        self.assertIsNone(discovery.discover(empty))
+
+    def test_apply_resolves_workspace_from_the_tree(self):
+        args = self._args("agents")
+        _apply_workspace(args)
+        self.assertEqual("myws", args.workspace)
+
+    def test_read_treats_the_single_positional_as_the_room(self):
+        args = self._args("read", workspace="general", room=None)
+        _apply_workspace(args)
+        self.assertEqual("general", args.room)
+        self.assertEqual("myws", args.workspace)
+
+    def test_read_keeps_the_positional_as_workspace_without_context(self):
+        args = self._args("read", workspace="brevitas", room=None, directory="/nonexistent")
+        _apply_workspace(args)
+        self.assertEqual("brevitas", args.workspace)
+        self.assertIsNone(args.room)
+
+    def test_post_shifts_room_and_body_when_known(self):
+        args = self._args("post", workspace="general", room="ship it", body=None)
+        _apply_workspace(args)
+        self.assertEqual("general", args.room)
+        self.assertEqual("ship it", args.body)
+        self.assertEqual("myws", args.workspace)
+
+    def test_explicit_flag_wins_over_discovery(self):
+        args = self._args("agents", workspace_opt="otherws")
+        _apply_workspace(args)
+        self.assertEqual("otherws", args.workspace)
+
+    def test_missing_workspace_raises(self):
+        args = self._args("agents", directory="/nonexistent")
+        with self.assertRaises(VroxyError):
+            _apply_workspace(args)
 
 
 if __name__ == "__main__":
