@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.62.0
+
+### Changed
+- `vroxy init` now bootstraps the `.vroxy` file itself and asks before
+  giving a subfolder a room. Running it in a folder writes a `.vroxy`
+  (`workspace = <name>`, default `ignore = node_modules, vendor`) when
+  one isn't there, resolves the workspace from `vroxy init <ws>` /
+  `-w` / an existing `.vroxy` / a prompt listing your workspaces, and
+  then prompts per first-level subfolder — "Room for 'web'? [Y/n]" —
+  instead of provisioning everything. `--yes` gives every subfolder a
+  room without asking; `--dry-run` prints the plan. Idempotent as
+  before.
+
 ## 0.61.0
 
 ### Added

@@ -59,3 +59,12 @@ def discover(start=None):
             "ignore": _ignored(data),
         }
     return None
+
+
+def write(path, workspace, ignore=None):
+    path = Path(path)
+    lines = [f"workspace = {workspace}"]
+    if ignore:
+        lines.append(f"ignore = {', '.join(ignore)}")
+    path.write_text("\n".join(lines) + "\n")
+    return path

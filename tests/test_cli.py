@@ -1264,6 +1264,15 @@ class DiscoveryTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
         self.assertIsNone(discovery.discover(empty))
 
+    def test_write_round_trips_through_discover(self):
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        discovery.write(empty / ".vroxy", "acme", ["node_modules", "vendor"])
+
+        found = discovery.discover(empty)
+        self.assertEqual("acme", found["workspace"])
+        self.assertEqual(["node_modules", "vendor"], found["ignore"])
+
     def test_apply_resolves_workspace_from_the_tree(self):
         args = self._args("agents")
         _apply_workspace(args)
@@ -1324,14 +1333,20 @@ class InitTest(_IsolatedConfig):
 
         return mock.patch("urllib.request.urlopen", side_effect=fake), calls
 
-    def invoke(self, argv, existing=None):
+    def invoke(self, argv, existing=None, stdin=None):
         out = StringIO()
         patch, calls = self.route(existing)
         patch.start()
+        patches = [mock.patch("sys.stdout", out)]
+        if stdin is not None:
+            patches.append(mock.patch("sys.stdin", StringIO(stdin)))
         try:
-            with mock.patch("sys.stdout", out):
-                code = main(["-C", str(self.dir)] + argv)
+            for p in patches:
+                p.start()
+            code = main(["-C", str(self.dir)] + argv)
         finally:
+            for p in reversed(patches):
+                p.stop()
             patch.stop()
         return code, out.getvalue(), calls
 
@@ -1344,18 +1359,53 @@ class InitTest(_IsolatedConfig):
         self.assertNotIn(".hidden", out)
 
     def test_init_creates_an_agent_for_the_root_and_each_project(self):
-        code, out, calls = self.invoke(["init"])
+        code, out, calls = self.invoke(["init", "--yes"])
         self.assertEqual(0, code)
         posts = [p for m, p in calls if m == "POST"]
         self.assertEqual(4, len(posts))
         self.assertIn("Done: 4 created", out)
 
+    def test_init_asks_which_subfolders_get_a_room(self):
+        code, out, calls = self.invoke(["init"], stdin="n\nn\ny\n")
+        self.assertEqual(0, code)
+        posts = [p for m, p in calls if m == "POST"]
+        self.assertEqual(2, len(posts))  # dispatch + web only
+        self.assertIn("Done: 2 created", out)
+
     def test_init_skips_agents_that_already_exist(self):
-        code, out, calls = self.invoke(["init"], existing=[{"name": "web"}])
+        code, out, calls = self.invoke(["init", "--yes"], existing=[{"name": "web"}])
         self.assertEqual(0, code)
         posts = [p for m, p in calls if m == "POST"]
         self.assertEqual(3, len(posts))
         self.assertIn("Done: 3 created", out)
+
+    def test_init_writes_vroxy_when_missing(self):
+        fresh = self.dir / "fresh"
+        fresh.mkdir()
+        (fresh / "web").mkdir()
+
+        out = StringIO()
+        calls = []
+
+        def fake(req, timeout=None):
+            path = req.full_url.split("/api/mobile/v1", 1)[1]
+            calls.append((req.get_method(), path))
+            if req.get_method() == "POST" and path.endswith("/dispatch"):
+                return _response({"agent": {"name": "x", "id": "h1"}})
+            if req.get_method() == "GET" and path.endswith("/dispatch"):
+                return _response({"agents": []})
+            return _response({})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake), \
+             mock.patch("sys.stdout", out):
+            code = main(["-C", str(fresh), "init", "--yes", "myws"])
+
+        self.assertEqual(0, code)
+        vfile = fresh / ".vroxy"
+        self.assertTrue(vfile.exists(), "init must write a .vroxy for the folder")
+        self.assertEqual("myws", discovery.discover(fresh)["workspace"])
+        posts = [p for m, p in calls if m == "POST"]
+        self.assertEqual(2, len(posts))  # dispatch + web
 
 
 if __name__ == "__main__":

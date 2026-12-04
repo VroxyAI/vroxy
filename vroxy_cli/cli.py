@@ -38,6 +38,8 @@ def _workspace_from_context(args):
 def _apply_workspace(args):
     if args.command not in _WORKSPACE_COMMANDS:
         return
+    if args.command == "init":
+        return  # init resolves (or prompts for) the workspace itself
     context = _workspace_from_context(args)
     # When the workspace is otherwise known (-w, VROXY_WORKSPACE, or a
     # .vroxy in the tree), a single positional to read/search/post is
@@ -165,25 +167,65 @@ def cmd_workspaces(args):
     _emit(args, rows, plain)
 
 
+DEFAULT_IGNORE = ["node_modules", "vendor"]
+
+
+def _ask_projects(projects):
+    selected = []
+    for name in projects:
+        try:
+            answer = input(f"Room for '{name}'? [Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer in ("", "y", "yes"):
+            selected.append(name)
+    return selected
+
+
 def cmd_init(args):
     base = Path(args.directory or os.getcwd()).expanduser().resolve()
-    found = discovery.discover(base)
-    if not found:
-        raise VroxyError(
-            "No .vroxy at or above this directory. Add one with `workspace = <name>` and re-run."
-        )
-    workspace = args.workspace_opt or found["workspace"]
-
     client = _client(args)
-    existing = {a.get("name") for a in client.agents(workspace, mobile=True).get("agents", [])}
-    ignore = {item for item in found.get("ignore", [])}
 
+    found = discovery.discover(base)
+    workspace = args.workspace or args.workspace_opt or (found["workspace"] if found else None)
+
+    if not workspace:
+        spaces = client.workspaces(mobile=True)
+        if not spaces:
+            raise VroxyError("No workspace: pass one, set -w, or hold a seat in a workspace first.")
+        print("Which workspace does this folder belong to?")
+        for i, w in enumerate(spaces, 1):
+            print(f"  {i}. {w.get('name')} ({w.get('hashid')})")
+        try:
+            choice = input("Number: ").strip()
+            workspace = spaces[int(choice) - 1]["hashid"]
+        except (ValueError, IndexError, EOFError, KeyboardInterrupt):
+            raise VroxyError("Pick a number from the list.")
+
+    vfile = base / discovery.VROXY_FILE
+    ignore = list(found["ignore"]) if found else list(DEFAULT_IGNORE)
+    if vfile.exists():
+        data = discovery.parse_file(vfile)
+        stored = [i.strip() for i in (data.get("ignore") or "").replace(",", " ").split() if i.strip()]
+        if stored:
+            ignore = stored
+        if not data.get("workspace"):
+            discovery.write(vfile, workspace, ignore)
+            print(f"Wrote {vfile}")
+    else:
+        discovery.write(vfile, workspace, ignore)
+        print(f"Wrote {vfile}")
+
+    existing = {a.get("name") for a in client.agents(workspace, mobile=True).get("agents", [])}
+    ignore_set = set(ignore)
     root_name = args.name or "dispatch"
     projects = sorted(
         entry.name for entry in base.iterdir()
-        if entry.is_dir() and not entry.name.startswith(".") and entry.name not in ignore
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name not in ignore_set
     )
-    plan = [root_name] + projects
+
+    selected = projects if (args.dry_run or args.yes) else _ask_projects(projects)
+    plan = [root_name] + selected
 
     created = skipped = 0
     for name in plan:
@@ -200,8 +242,8 @@ def cmd_init(args):
         print(f"  + {name}")
 
     if args.dry_run:
-        print(f"Workspace {workspace}: would create {len(plan) - skipped} agent(s) "
-              f"(root + {len(projects)} project).")
+        print(f"Would create {len(plan) - skipped} agent(s) in {workspace} "
+              f"(root + {len(selected)} project).")
     else:
         print(f"Done: {created} created, {skipped} already present.")
 
@@ -671,7 +713,7 @@ def _tool_params(raw):
 _WORKSPACE_COMMANDS = (
     "rooms", "read", "post", "dispatch", "agents", "doctor", "docs",
     "members", "tools", "search", "chats", "errors", "usage",
-    "visitors", "targets",
+    "visitors", "targets", "init",
 )
 
 
@@ -761,7 +803,9 @@ def build_parser():
     workspaces.set_defaults(func=cmd_workspaces, action="list")
 
     init = sub.add_parser("init", help="Provision the workspace's agents from a folder tree")
+    init.add_argument("workspace", nargs="?", help="Workspace name/hashid; prompted if omitted")
     init.add_argument("--name", help="Root agent name (default: dispatch)")
+    init.add_argument("--yes", action="store_true", help="Give every subfolder a room without asking")
     init.add_argument("--dry-run", action="store_true", help="Print the plan without creating")
     init.set_defaults(func=cmd_init)
 
