@@ -171,15 +171,17 @@ DEFAULT_IGNORE = ["node_modules", "vendor"]
 
 
 def _ask_projects(projects):
-    selected = []
+    selected, ignored = [], []
     for name in projects:
         try:
-            answer = input(f"Room for '{name}'? [Y/n] ").strip().lower()
+            answer = input(f"Room for '{name}'? [Y/n/i(gnore)] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             answer = ""
-        if answer in ("", "y", "yes"):
+        if answer in ("i", "ignore"):
+            ignored.append(name)
+        elif answer in ("", "y", "yes"):
             selected.append(name)
-    return selected
+    return selected, ignored
 
 
 def cmd_init(args):
@@ -224,7 +226,16 @@ def cmd_init(args):
         if entry.is_dir() and not entry.name.startswith(".") and entry.name not in ignore_set
     )
 
-    selected = projects if (args.dry_run or args.yes) else _ask_projects(projects)
+    if args.dry_run or args.yes:
+        selected, ignored = projects, []
+    else:
+        selected, ignored = _ask_projects(projects)
+
+    if ignored:
+        merged = sorted(set(ignore) | set(ignored))
+        discovery.write(vfile, workspace, merged)
+        print(f"Ignored {', '.join(ignored)} — saved to {vfile}")
+
     plan = [root_name] + selected
 
     created = skipped = 0

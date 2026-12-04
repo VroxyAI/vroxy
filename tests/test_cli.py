@@ -1372,6 +1372,14 @@ class InitTest(_IsolatedConfig):
         self.assertEqual(2, len(posts))  # dispatch + web only
         self.assertIn("Done: 2 created", out)
 
+    def test_init_ignore_answer_persists_to_vroxy(self):
+        code, out, calls = self.invoke(["init"], stdin="i\ny\ny\n")
+        self.assertEqual(0, code)
+        posts = [p for m, p in calls if m == "POST"]
+        self.assertEqual(3, len(posts))  # dispatch + flutter + web (cli ignored)
+        data = discovery.parse_file(self.dir / ".vroxy")
+        self.assertIn("cli", (data.get("ignore") or "").replace(",", " ").split())
+
     def test_init_skips_agents_that_already_exist(self):
         code, out, calls = self.invoke(["init", "--yes"], existing=[{"name": "web"}])
         self.assertEqual(0, code)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.63.0
+
+### Changed
+- `vroxy init`'s per-subfolder prompt gains an `ignore` answer: `y`
+  creates the room+agent, `n` skips it, `i` (or `ignore`) skips it and
+  adds the folder to the `.vroxy` `ignore` list, so it stays skipped on
+  every later run without re-answering. Newly-ignored folders are
+  persisted back to the `.vroxy` file on the spot.
+
 ## 0.62.0
 
 ### Changed
