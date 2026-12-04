@@ -513,6 +513,28 @@ class ReadClientTest(unittest.TestCase):
 
         self.assertIn("vroxy login --mobile", str(ctx.exception))
 
+    def test_create_agent_hits_the_create_route_with_the_mobile_token(self):
+        seen = {}
+
+        def fake(req, timeout=None):
+            seen["method"] = req.get_method()
+            seen["url"] = req.full_url
+            seen["auth"] = req.get_header("Authorization")
+            seen["body"] = json.loads(req.data) if req.data else None
+            return _response({})
+
+        client = Client(host="https://x.test", token="agent", mobile_token="mobile")
+        with mock.patch("urllib.request.urlopen", side_effect=fake):
+            client.create_agent("ws1", "web")
+
+        self.assertEqual("POST", seen["method"])
+        self.assertEqual("https://x.test/api/mobile/v1/workspaces/ws1/dispatch", seen["url"])
+        self.assertEqual("Bearer mobile", seen["auth"])
+        self.assertEqual(
+            {"dispatch_agent": {"name": "web", "kind": "vroxy_dispatch", "min_role": "admin"}},
+            seen["body"],
+        )
+
     def test_remove_agent_hits_the_destroy_route_with_the_mobile_token(self):
         seen = {}
 
@@ -1275,6 +1297,65 @@ class DiscoveryTest(unittest.TestCase):
         args = self._args("agents", directory="/nonexistent")
         with self.assertRaises(VroxyError):
             _apply_workspace(args)
+
+
+class InitTest(_IsolatedConfig):
+    def setUp(self):
+        super().setUp()
+        config.save("https://x.test", token="agent", mobile_token="mobile")
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        (self.dir / ".vroxy").write_text("workspace = myws\nignore = node_modules\n")
+        for name in ("web", "flutter", "cli", "node_modules"):
+            (self.dir / name).mkdir()
+        (self.dir / ".hidden").mkdir()
+
+    def route(self, existing_agents=None):
+        calls = []
+
+        def fake(req, timeout=None):
+            path = req.full_url.split("/api/mobile/v1", 1)[1]
+            calls.append((req.get_method(), path))
+            if req.get_method() == "POST" and path.endswith("/dispatch"):
+                return _response({"agent": {"name": "x", "id": "h1"}})
+            if req.get_method() == "GET" and path.endswith("/dispatch"):
+                return _response({"agents": existing_agents or []})
+            return _response({})
+
+        return mock.patch("urllib.request.urlopen", side_effect=fake), calls
+
+    def invoke(self, argv, existing=None):
+        out = StringIO()
+        patch, calls = self.route(existing)
+        patch.start()
+        try:
+            with mock.patch("sys.stdout", out):
+                code = main(["-C", str(self.dir)] + argv)
+        finally:
+            patch.stop()
+        return code, out.getvalue(), calls
+
+    def test_dry_run_plans_root_plus_projects_and_skips_ignored_and_hidden(self):
+        code, out, _ = self.invoke(["init", "--dry-run"])
+        self.assertEqual(0, code)
+        for name in ("dispatch", "web", "flutter", "cli"):
+            self.assertIn(name, out)
+        self.assertNotIn("node_modules", out)
+        self.assertNotIn(".hidden", out)
+
+    def test_init_creates_an_agent_for_the_root_and_each_project(self):
+        code, out, calls = self.invoke(["init"])
+        self.assertEqual(0, code)
+        posts = [p for m, p in calls if m == "POST"]
+        self.assertEqual(4, len(posts))
+        self.assertIn("Done: 4 created", out)
+
+    def test_init_skips_agents_that_already_exist(self):
+        code, out, calls = self.invoke(["init"], existing=[{"name": "web"}])
+        self.assertEqual(0, code)
+        posts = [p for m, p in calls if m == "POST"]
+        self.assertEqual(3, len(posts))
+        self.assertIn("Done: 3 created", out)
 
 
 if __name__ == "__main__":

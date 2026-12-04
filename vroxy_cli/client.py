@@ -136,9 +136,17 @@ class Client:
         workspace = self._resolve_workspace(workspace)
         return self._request("GET", f"/workspaces/{workspace}/dispatch_status")
 
-    def agents(self, workspace):
-        workspace = self._resolve_workspace(workspace)
-        return self._request("GET", f"/workspaces/{workspace}/dispatch")
+    def agents(self, workspace, mobile=False):
+        workspace = self._resolve_workspace(workspace, mobile=mobile)
+        return self._request("GET", f"/workspaces/{workspace}/dispatch", mobile=mobile)
+
+    def create_agent(self, workspace, name, kind="vroxy_dispatch", min_role="admin"):
+        workspace = self._resolve_workspace(workspace, mobile=True)
+        return self._request(
+            "POST", f"/workspaces/{workspace}/dispatch",
+            {"dispatch_agent": _compact({"name": name, "kind": kind, "min_role": min_role})},
+            mobile=True
+        )
 
     def remove_agent(self, workspace, agent):
         workspace = self._resolve_workspace(workspace, mobile=True)

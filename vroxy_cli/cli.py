@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import sys
+from pathlib import Path
 
 from . import config, discovery
 from .client import Client, VroxyError
@@ -162,6 +163,47 @@ def cmd_workspaces(args):
             print(f"{w.get('hashid'):<12} {w.get('role', ''):<9} {w.get('name')}{flag}")
 
     _emit(args, rows, plain)
+
+
+def cmd_init(args):
+    base = Path(args.directory or os.getcwd()).expanduser().resolve()
+    found = discovery.discover(base)
+    if not found:
+        raise VroxyError(
+            "No .vroxy at or above this directory. Add one with `workspace = <name>` and re-run."
+        )
+    workspace = args.workspace_opt or found["workspace"]
+
+    client = _client(args)
+    existing = {a.get("name") for a in client.agents(workspace, mobile=True).get("agents", [])}
+    ignore = {item for item in found.get("ignore", [])}
+
+    root_name = args.name or "dispatch"
+    projects = sorted(
+        entry.name for entry in base.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name not in ignore
+    )
+    plan = [root_name] + projects
+
+    created = skipped = 0
+    for name in plan:
+        if name in existing:
+            skipped += 1
+            if args.dry_run:
+                print(f"  {name} (already exists)")
+            continue
+        if args.dry_run:
+            print(f"  {name}")
+            continue
+        client.create_agent(workspace, name)
+        created += 1
+        print(f"  + {name}")
+
+    if args.dry_run:
+        print(f"Workspace {workspace}: would create {len(plan) - skipped} agent(s) "
+              f"(root + {len(projects)} project).")
+    else:
+        print(f"Done: {created} created, {skipped} already present.")
 
 
 def cmd_rooms(args):
@@ -717,6 +759,11 @@ def build_parser():
     ws_rename.add_argument("--name")
     ws_rename.add_argument("--slug")
     workspaces.set_defaults(func=cmd_workspaces, action="list")
+
+    init = sub.add_parser("init", help="Provision the workspace's agents from a folder tree")
+    init.add_argument("--name", help="Root agent name (default: dispatch)")
+    init.add_argument("--dry-run", action="store_true", help="Print the plan without creating")
+    init.set_defaults(func=cmd_init)
 
     rooms = sub.add_parser("rooms", help="Rooms in a workspace")
     rooms.add_argument("workspace")

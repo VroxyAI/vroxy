@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.61.0
+
+### Added
+- `vroxy init` provisions a workspace's dispatch agents from the folder
+  tree it's run in. It reads the `.vroxy` file, creates a root agent
+  (default `dispatch`, `--name` to override) plus one agent per
+  first-level subdirectory — skipping the `.vroxy` `ignore` list and
+  hidden folders — and is idempotent (agents that already exist are
+  skipped). `--dry-run` prints the plan without writing. Each agent
+  gets its own room pinned to it, and is seated across the workspace's
+  dispatch rooms so `@web` / `@flutter` route to it from the general
+  room. Needs a mobile token (`vroxy login --mobile`).
+
 ## 0.60.0
 
 ### Added
